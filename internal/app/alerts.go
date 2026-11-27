@@ -6,6 +6,21 @@ import (
 	"strings"
 )
 
+// A deleted monitor cannot produce a recovery sample. Close its outstanding
+// incidents at the archive time without sending a recovery notification.
+func closeArchivedMonitorAlerts(tx *sql.Tx) error {
+	const affected = ` FROM alerts a JOIN monitors m ON m.id=a.resource_id
+		WHERE a.resource_kind='monitor' AND a.state<>'resolved' AND m.deleted_at IS NOT NULL`
+	if _, err := tx.Exec(`INSERT INTO alert_activity(alert_id,at,actor,message)
+		SELECT a.id,m.deleted_at,'系统','监控已删除，告警自动关闭'` + affected); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE alerts SET state='resolved', recovered_at=m.deleted_at,
+		version=alerts.version+1, silence_until=0 FROM monitors m WHERE alerts.resource_id=m.id
+		AND alerts.resource_kind='monitor' AND alerts.state<>'resolved' AND m.deleted_at IS NOT NULL`)
+	return err
+}
+
 func transitionAlert(tx *sql.Tx, fingerprint, kind string, resourceID int64, resource, title, description, severity string, active bool) error {
 	var id int64
 	e := tx.QueryRow("SELECT id FROM alerts WHERE fingerprint=? AND state <> 'resolved'", fingerprint).Scan(&id)

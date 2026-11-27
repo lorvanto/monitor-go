@@ -5,6 +5,42 @@ import (
 	"testing"
 )
 
+func TestArchivedMonitorClosesIncidents(t *testing.T) {
+	s, ts, c := fixture(t)
+	t.Log("HTTP test service", ts.URL)
+	id := decodeValue[map[string]string](t, c.call("POST", "/monitors", monitorPayload("https://example.com/"), 201))["id"]
+	insert := func(key, kind, state string) {
+		t.Helper()
+		_, err := s.Store.DB.Exec(`INSERT INTO alerts(fingerprint,resource_kind,resource_id,resource,title,description,severity,state,opened_at) VALUES(?,?,?,'test','test','','warning',?,?)`, key, kind, id, state, now())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("certificate", "monitor", "open")
+	insert("availability", "monitor", "acknowledged")
+	insert("host", "host", "open")
+	c.call("DELETE", "/monitors/"+id, map[string]int{"version": 1}, 200)
+	verify := func(want int) {
+		t.Helper()
+		var count int
+		err := s.Store.DB.QueryRow(`SELECT count(*) FROM alert_activity h JOIN alerts a ON a.id=h.alert_id JOIN monitors m ON m.id=a.resource_id WHERE a.resource_kind='monitor' AND a.state='resolved' AND a.version=2 AND a.recovered_at=m.deleted_at AND h.at=m.deleted_at AND h.message='监控已删除，告警自动关闭'`).Scan(&count)
+		if err != nil || count != want {
+			t.Fatalf("closed alerts with history: %d, want %d: %v", count, want, err)
+		}
+	}
+	verify(2)
+	insert("legacy", "monitor", "open")
+	for i := 0; i < 2; i++ {
+		if err := s.Store.seed(); err != nil {
+			t.Fatal(err)
+		}
+		verify(3)
+	}
+	if summary := decodeValue[map[string]int](t, c.call("GET", "/alerts/summary", nil, 200)); summary["open"] != 1 {
+		t.Fatalf("expected only host alert to remain open: %v", summary)
+	}
+}
+
 func TestMonitorEditCredentialsConflictArchiveAndPermissions(t *testing.T) {
 	s, ts, c := fixture(t)
 	in := monitorEditInput{monitorInput: monitorPayload("127.0.0.1:3306"), Version: 1}

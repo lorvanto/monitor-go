@@ -298,6 +298,9 @@ func (s *Store) seed() error {
 		if _, e := tx.Exec("UPDATE notification_deliveries SET state='queued' WHERE state='sending'"); e != nil {
 			return e
 		}
+		if err := closeArchivedMonitorAlerts(tx); err != nil {
+			return err
+		}
 		_, e := tx.Exec("UPDATE jobs SET state='queued' WHERE state='running'")
 		return e
 	})

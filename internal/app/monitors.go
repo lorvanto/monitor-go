@@ -322,6 +322,9 @@ func (s *Server) deleteMonitor(w http.ResponseWriter, r *http.Request, u *User) 
 		if _, e = tx.Exec("UPDATE jobs SET state='cancelled',finished_at=? WHERE monitor_id=? AND state='queued'", now(), id); e != nil {
 			return e
 		}
+		if e = closeArchivedMonitorAlerts(tx); e != nil {
+			return e
+		}
 		return auditRequest(tx, r, u.Name, "归档检测目标", idText(id))
 	})
 	return true, e

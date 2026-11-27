@@ -1210,6 +1210,7 @@
   "文档插图": "Document illustration",
   "本机": "Local server",
   "系统": "System",
+  "监控已删除，告警自动关闭": "Monitor deleted. Alert closed automatically.",
   "响应关键字": "Response keyword",
   "响应不应包含关键字": "Response must not contain the keyword",
   "耗时警告阈值（毫秒）": "Response-time warning threshold (ms)",

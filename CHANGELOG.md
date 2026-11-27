@@ -4,6 +4,10 @@ User-visible changes belong here. Entries under **Unreleased** describe the curr
 
 ## Unreleased
 
+### Archived monitor alerts
+
+- Archiving a monitor closes its open and acknowledged alerts. The timeline records the reason and the archive time. On startup, the same rule closes outstanding alerts for previously archived monitors.
+
 ### Daily SSL certificate report
 
 - Opt in from the alert center and choose enabled notification channels. The server summarizes the latest SSL check results daily at 10:00 in the configured time zone, which defaults to Asia/Shanghai.
@@ -18,6 +22,7 @@ User-visible changes belong here. Entries under **Unreleased** describe the curr
 
 ### Service-check tabs, intervals and certificate expiry
 
+- The SSL list opens with the earliest expiry first. Select the days-remaining heading to reverse the order. Unknown expiry dates stay at the end in both directions.
 - Keep a single service-check entry with HTTP, TCP, SSL, MySQL and Redis tabs. New checks default to 60s, 60s, 24h, 180s and 60s respectively; preserve existing intervals. Offer presets and seconds/minutes/hours/days within the existing 15–86400-second range, plus atomic permission-checked bulk interval updates.
 - Show structured SSL expiry time, days remaining and last/next check times. Certificate warnings open an incident on the first warning result, with a default 5-day lead. SSL connection failures are confirmed after the initial failure and two 60-second rechecks; ordinary checks retain their default three-consecutive-failure threshold.
 - Schema 12 adds `certificate_expires_at` to monitors and check results while preserving existing configuration, history and alerts. Back up the entire data directory before upgrading; rollback requires its complete pre-upgrade backup. This entry does not imply a release, deployment or completed validation.

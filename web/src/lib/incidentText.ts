@@ -140,6 +140,8 @@ export function alertActivityMessage(
   alert: Pick<Alert, "kind">,
 ): string {
   if (activity.message === "确认并接手告警") return t("已确认并认领告警");
+  if (activity.message === "监控已删除，告警自动关闭")
+    return t("监控已删除，告警自动关闭");
   if (activity.message === "调整事件静默时间") return t("事件静默时间已更新");
   const prefix = engineEvent(activity);
   if (!prefix) return activity.message;
@@ -152,5 +154,6 @@ export function alertActivityMessage(
     : t("资源恢复正常：{detail}", { detail });
 }
 export function alertActivityActor(activity: Activity): string {
+  if (activity.message === "监控已删除，告警自动关闭") return t("系统");
   return engineEvent(activity) ? t("检测引擎") : activity.actor;
 }
