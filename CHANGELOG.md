@@ -4,9 +4,10 @@ User-visible changes belong here. Entries under **Unreleased** describe the curr
 
 ## Unreleased
 
-### Archived monitor alerts
+### Alert center
 
 - Archiving a monitor closes its open and acknowledged alerts. The timeline records the reason and the archive time. On startup, the same rule closes outstanding alerts for previously archived monitors.
+- The incident list shows ten events per page. Status filters and search apply to the full list of up to 200 events. Opening an incident from a host or the overview goes directly to its page.
 
 ### Daily SSL certificate report
 

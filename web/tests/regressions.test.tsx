@@ -362,8 +362,8 @@ it("saves the originally edited host even if polling removes it from the list", 
     version: 1,
   });
 });
-it("silences the originally selected incident after the live list changes", async () => {
-  const incident = (id: string): Alert => ({
+function incident(id: string, state: Alert["state"] = "open"): Alert {
+  return {
     id,
     kind: "monitor",
     resourceId: id,
@@ -371,14 +371,103 @@ it("silences the originally selected incident after the live list changes", asyn
     title: id,
     description: "",
     severity: "critical",
-    state: "open",
+    state,
     openedAt: Date.now() - 1000,
     recoveredAt: null,
     owner: "",
     silenceUntil: 0,
     version: 1,
     activity: [],
-  });
+  };
+}
+
+it("pages filtered incidents, searches beyond the current page and keeps the status totals", async () => {
+  const alerts = Array.from({ length: 26 }, (_, index) =>
+    incident(
+      `event-${index + 1}`,
+      index < 2 ? "open" : index === 2 ? "acknowledged" : "resolved",
+    ),
+  );
+  appStore.setState((s) => ({ data: { ...s.data, alerts } }));
+  render(<AlertsView />);
+  const list = within(screen.getByRole("region", { name: t("事件列表") }));
+  const detail = within(screen.getByRole("region", { name: t("事件详情") }));
+  const filters = within(
+    list.getByRole("group", { name: t("按处理状态筛选") }),
+  );
+  const next = () =>
+    list.getByRole("button", { name: t("下一页") }) as HTMLButtonElement;
+  const previous = () =>
+    list.getByRole("button", { name: t("上一页") }) as HTMLButtonElement;
+  expect(previous().disabled).toBe(true);
+  expect(list.getAllByRole("heading")).toHaveLength(10);
+  fireEvent.click(next());
+  expect(detail.getByRole("heading", { level: 2 }).textContent).toBe(
+    "event-11",
+  );
+  fireEvent.click(list.getByRole("button", { name: /event-16/ }));
+  expect(detail.getByRole("heading", { level: 2 }).textContent).toBe(
+    "event-16",
+  );
+  fireEvent.click(next());
+  expect(next().disabled).toBe(true);
+  expect(list.getAllByRole("heading")).toHaveLength(6);
+  fireEvent.click(previous());
+  expect(list.getByRole("status").textContent).toBe(
+    t("共 {p0} 项，第 {p1} / {p2} 页", { p0: 26, p1: 2, p2: 3 }),
+  );
+
+  const resolved = filters.getByRole("button", { name: /Resolved\s*23/ });
+  fireEvent.click(resolved);
+  expect(previous().disabled).toBe(true);
+  expect(detail.getByRole("heading", { level: 2 }).textContent).toBe("event-4");
+  fireEvent.click(next());
+  const search = list.getByRole("textbox", { name: t("搜索告警") });
+  fireEvent.change(search, { target: { value: "event-26" } });
+  expect(list.getAllByRole("heading")).toHaveLength(1);
+  expect(detail.getByRole("heading", { level: 2 }).textContent).toBe(
+    "event-26",
+  );
+  expect(resolved.textContent).toContain("23");
+  expect(list.queryByRole("button", { name: t("下一页") })).toBeNull();
+  fireEvent.change(search, { target: { value: "absent" } });
+  expect(list.getByText(t("没有匹配的事件"))).toBeTruthy();
+  expect(screen.queryByRole("region", { name: t("事件详情") })).toBeNull();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(previous().disabled).toBe(true);
+  await act(async () => {});
+});
+
+it("opens the requested incident's page and clamps it when polling removes the last page", async () => {
+  const alerts = Array.from({ length: 25 }, (_, index) =>
+    incident(`event-${index + 1}`),
+  );
+  appStore.setState({ activeAlert: "event-25" });
+  render(<AlertsView />);
+  const refresh = async (items: Alert[]) => {
+    await act(async () => {
+      appStore.setState((s) => ({ data: { ...s.data, alerts: items } }));
+    });
+  };
+  await refresh(alerts);
+  const list = within(screen.getByRole("region", { name: t("事件列表") }));
+  const detail = within(screen.getByRole("region", { name: t("事件详情") }));
+  expect(list.getAllByRole("heading")).toHaveLength(5);
+  expect(detail.getByRole("heading", { level: 2 }).textContent).toBe(
+    "event-25",
+  );
+  await refresh(alerts.slice(0, 12));
+  expect(list.getAllByRole("heading")).toHaveLength(2);
+  expect(detail.getByRole("heading", { level: 2 }).textContent).toBe(
+    "event-11",
+  );
+  await refresh(alerts);
+  expect(list.getByRole("status").textContent).toBe(
+    t("共 {p0} 项，第 {p1} / {p2} 页", { p0: 25, p1: 2, p2: 3 }),
+  );
+});
+
+it("silences the originally selected incident after the live list changes", async () => {
   appStore.setState((s) => ({
     data: { ...s.data, alerts: [incident("one"), incident("two")] },
   }));

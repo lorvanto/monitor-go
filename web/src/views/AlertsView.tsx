@@ -27,6 +27,9 @@ import {
   type Alert,
   type Activity,
 } from "../stores/app";
+
+const incidentsPerPage = 10;
+
 export default function AlertsView() {
   const initialState = {
     view: (can("alert:read") ? "incidents" : "channels") as
@@ -35,6 +38,7 @@ export default function AlertsView() {
       | "deliveries",
     filter: "all",
     query: "",
+    page: 1,
     silenceOpen: false,
     minutes: 60,
     silenceTarget: undefined as Alert | undefined,
@@ -48,21 +52,39 @@ export default function AlertsView() {
   const viewState = useStore(store);
   const appState = useApp();
   useI18n();
-  const getAlerts = () =>
-    appStore
-      .getState()
-      .data.alerts.filter(
-        (a) =>
-          (store.getState().filter === "all" ||
-            a.state === store.getState().filter) &&
-          (!store.getState().query ||
-            `${alertTitle(a)} ${a.resource}`.includes(store.getState().query)),
-      );
-  const getSelected = () =>
-    getAlerts().find((a) => a.id === appStore.getState().activeAlert) ||
-    getAlerts()[0];
-  const selectedID = getSelected()?.id;
-  const selectedVersion = getSelected()?.version;
+  const alerts = appState.data.alerts.filter(
+    (a) =>
+      (viewState.filter === "all" || a.state === viewState.filter) &&
+      (!viewState.query ||
+        `${alertTitle(a)} ${a.resource}`.includes(viewState.query)),
+  );
+  const pages = Math.max(1, Math.ceil(alerts.length / incidentsPerPage));
+  const activeIndex = alerts.findIndex((a) => a.id === appState.activeAlert);
+  // Follow an incident opened from another page or moved by a refresh.
+  // If it disappears, keep the nearest available page.
+  const page =
+    activeIndex >= 0
+      ? Math.floor(activeIndex / incidentsPerPage) + 1
+      : Math.min(viewState.page, pages);
+  const start = (page - 1) * incidentsPerPage;
+  const pageAlerts = alerts.slice(start, start + incidentsPerPage);
+  const selected = alerts[activeIndex] ?? pageAlerts[0];
+  const selectedID = selected?.id;
+  const selectedVersion = selected?.version;
+  useEffect(() => {
+    if (page !== viewState.page) store.setState({ page });
+    if (selectedID && selectedID !== appState.activeAlert)
+      appStore.setState({ activeAlert: selectedID });
+  }, [page, viewState.page, selectedID, appState.activeAlert, store]);
+
+  function setFilters(filter: string, query: string) {
+    store.setState({ filter, query, page: 1 });
+    appStore.setState({ activeAlert: "" });
+  }
+  function goToPage(next: number) {
+    const first = alerts[(next - 1) * incidentsPerPage];
+    if (first) appStore.setState({ activeAlert: first.id });
+  }
   useEffect(() => {
     let active = true;
     if (!selectedID || !can("alert:read")) return;
@@ -114,10 +136,6 @@ export default function AlertsView() {
         .data.alerts.filter((a) => a.state === "resolved").length,
     },
   ];
-  const getIsSilenced = () => {
-    void appStore.getState().updatedAt;
-    return !!getSelected() && getSelected().silenceUntil > Date.now();
-  };
   const getOpenCount = () =>
     appStore.getState().data.alerts.filter((a) => a.state !== "resolved")
       .length;
@@ -161,30 +179,29 @@ export default function AlertsView() {
     );
   }
   function resource() {
-    if (!getSelected()) return;
-    if (getSelected().kind === "host") {
-      appStore.setState({ activeHost: getSelected().resourceId });
+    if (!selected) return;
+    if (selected.kind === "host") {
+      appStore.setState({ activeHost: selected.resourceId });
       navigate("host");
     } else {
-      appStore.setState({ activeMonitor: getSelected().resourceId });
+      appStore.setState({ activeMonitor: selected.resourceId });
       navigate("monitors");
     }
   }
   async function ack() {
-    if (!getSelected()) return;
+    if (!selected) return;
     store.setState({ busy: true });
     await action(
       () =>
-        api(`/alerts/${getSelected()!.id}/acknowledgements`, "POST", {
-          version: getSelected()!.version,
+        api(`/alerts/${selected.id}/acknowledgements`, "POST", {
+          version: selected.version,
         }),
       notice("已确认并接手告警"),
     );
     store.setState({ busy: false });
   }
   function startSilence() {
-    store.setState({ silenceTarget: getSelected() });
-    store.setState({ silenceOpen: true });
+    store.setState({ silenceTarget: selected, silenceOpen: true });
   }
   async function silence() {
     const target = store.getState().silenceTarget;
@@ -203,15 +220,8 @@ export default function AlertsView() {
       store.setState({ silenceOpen: false });
     store.setState({ busy: false });
   }
-  useEffect(() => {
-    const id = getSelected()?.id;
-    if (id) appStore.setState({ activeAlert: id });
-  }, [getSelected()?.id]);
-
-  const alerts = getAlerts();
-  const selected = getSelected();
   const tabs = getTabs();
-  const isSilenced = getIsSilenced();
+  const isSilenced = selected && silenced(selected);
   const openCount = getOpenCount();
   const recoveredToday = getRecoveredToday();
   return (
@@ -331,7 +341,7 @@ export default function AlertsView() {
                         active: viewState.filter === t.key,
                       })}
                       onClick={() => {
-                        store.setState({ filter: t.key });
+                        setFilters(t.key, viewState.query);
                       }}
                     >
                       {t.label}
@@ -347,12 +357,39 @@ export default function AlertsView() {
                   aria-label={t("搜索告警")}
                   value={viewState.query}
                   onChange={(event) => {
-                    store.setState({ query: event.currentTarget.value });
+                    setFilters(viewState.filter, event.currentTarget.value);
                   }}
                 />
               </label>
+              {pages > 1 && (
+                <div className="panel-foot incident-pages">
+                  <span role="status">
+                    {t("共 {p0} 项，第 {p1} / {p2} 页", {
+                      p0: alerts.length,
+                      p1: page,
+                      p2: pages,
+                    })}
+                  </span>
+                  <div className="row-actions tight">
+                    <button
+                      className="btn sm"
+                      disabled={page === 1}
+                      onClick={() => goToPage(page - 1)}
+                    >
+                      {t("上一页")}
+                    </button>
+                    <button
+                      className="btn sm"
+                      disabled={page === pages}
+                      onClick={() => goToPage(page + 1)}
+                    >
+                      {t("下一页")}
+                    </button>
+                  </div>
+                </div>
+              )}
               <>
-                {alerts.map((a) => (
+                {pageAlerts.map((a) => (
                   <button
                     key={a.id}
                     aria-current={selected?.id === a.id ? "true" : undefined}

@@ -2690,6 +2690,15 @@
     justify-content: center;
     padding: 0 6px;
   }
+  .incident-pages {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 8px 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .incident-pages .row-actions {
+    margin-inline-start: auto;
+  }
   .incident {
     position: relative;
     display: grid;
@@ -3792,6 +3801,9 @@
   @media (max-width: 760px) {
     .overlay:not(.overlay-drawer) {
       padding: 12px;
+    }
+    .incident-pages .btn {
+      min-height: 44px;
     }
     .modal-head,
     .modal-body,
