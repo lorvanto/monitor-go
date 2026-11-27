@@ -7,9 +7,12 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -145,6 +148,54 @@ func TestSMTPTransportTLSAndSTARTTLS(t *testing.T) {
 		t.Fatal("untrusted SMTP certificate accepted")
 	}
 }
+
+func TestSSLDailyReportSMTPPreservesFullDescription(t *testing.T) {
+	c, trust, inbox := smtpFixture(t, true, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	p := notificationPayload{
+		DeliveryID: "102", Event: sslDailyReportEvent, At: now(), Title: "SSL 证书日报",
+		Description: "日期 2026-11-11\n" + strings.Repeat("证书状态正常\n", 41) +
+			strings.Repeat("a", 2040) + ".test:443 · 已过期",
+		ChatSummary: "internal chat summary",
+	}
+	if detail, err := sendSMTP(ctx, c, p, trust); err != nil {
+		t.Fatalf("SMTP %s: %v", detail, err)
+	}
+	select {
+	case raw := <-inbox:
+		message, err := mail.ReadMessage(strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoder := mime.WordDecoder{}
+		subject, err := decoder.DecodeHeader(message.Header.Get("Subject"))
+		if err != nil || subject != "[Monitor Go] "+p.Title {
+			t.Fatalf("subject %q: %v", subject, err)
+		}
+		if message.Header.Get("Content-Transfer-Encoding") != "quoted-printable" ||
+			!strings.HasPrefix(message.Header.Get("Message-ID"), "<monitor-go-102-") {
+			t.Fatal("incorrect encoding or delivery identifier")
+		}
+		encoded, err := io.ReadAll(message.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(encoded), "\r\n") {
+			if len(line) > 76 {
+				t.Fatalf("quoted-printable line exceeds 76 bytes: %d", len(line))
+			}
+		}
+		body, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(string(encoded))))
+		expected := p.Title + "\r\n\r\n" + strings.ReplaceAll(p.Description, "\n", "\r\n") + "\r\n\r\n投递编号：102\r\n"
+		if err != nil || string(body) != expected {
+			t.Fatal("decoded SMTP report lost content", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("mail not received")
+	}
+}
+
 func TestWebhookRedirectMetadataAndConfigValidation(t *testing.T) {
 	var leaked atomic.Int64
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Add(1); w.WriteHeader(204) }))

@@ -72,6 +72,77 @@ func TestChatWebhookSignaturesAndPayloads(t *testing.T) {
 	}
 }
 
+func TestSSLDailyReportWebhookFormats(t *testing.T) {
+	payload := notificationPayload{
+		DeliveryID: "43", Event: sslDailyReportEvent, At: 1794276000000, Title: "SSL 证书日报",
+		Description: strings.Repeat("服务 example.test:443 · 正常\n", 499) + "last.example.test:443 · 已过期",
+		ChatSummary: "SSL 证书日报\n" + strings.Repeat("example.test:443 · 即将到期\n", 75) + "摘要结束",
+	}
+	for _, format := range []string{"generic", "dingtalk", "feishu", "wecom"} {
+		t.Run(format, func(t *testing.T) {
+			received := make(chan []byte, 1)
+			receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || r.Header.Get("X-MonitorGo-Delivery-ID") != payload.DeliveryID {
+					t.Error("webhook payload or delivery identifier missing", err)
+				}
+				received <- body
+				io.WriteString(w, `{"errcode":0,"code":0}`)
+			}))
+			defer receiver.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if detail, err := sendWebhook(ctx, channelConfig{Format: format, URL: receiver.URL}, payload); err != nil {
+				t.Fatalf("Webhook %s: %v", detail, err)
+			}
+			raw := <-received
+			if format == "generic" {
+				var body notificationPayload
+				expected := payload
+				expected.ChatSummary = ""
+				if err := json.Unmarshal(raw, &body); err != nil || body != expected || strings.Contains(string(raw), "chatSummary") {
+					t.Fatal("generic webhook lost detail or leaked chat summary", err)
+				}
+				return
+			}
+			var body struct {
+				Markdown struct {
+					Text    string `json:"text"`
+					Content string `json:"content"`
+				} `json:"markdown"`
+				Content struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatal(err)
+			}
+			text := map[string]string{"dingtalk": body.Markdown.Text, "feishu": body.Content.Text, "wecom": body.Markdown.Content}[format]
+			if text != payload.ChatSummary+"\nDelivery: 43" || len(text) > 4096 || len(raw) > 20000 {
+				t.Fatal("group bot report lost summary content or exceeded size budget")
+			}
+		})
+	}
+	payload.ChatSummary = strings.Repeat("摘要", 1000)
+	truncated := chatMessage(payload)
+	if len(truncated) > 4096 || !utf8.ValidString(truncated) || !strings.HasSuffix(truncated, "…\nDelivery: 43") {
+		t.Fatal("oversize group bot report is not safely truncated")
+	}
+}
+
+func TestSSLDailyReportChatTargetEscapesFormatting(t *testing.T) {
+	for _, target := range []string{"service.example.test:443", "[2001:db8::10]:443"} {
+		if actual := sslReportChatTarget(target); actual != target {
+			t.Fatalf("target %q became %q", target, actual)
+		}
+	}
+	target := "[Click](https://example.test)\n<at user_id=\"all\">\u2028@all\u202e"
+	actual := sslReportChatTarget(target)
+	if actual != "[Click]（https:／／example.test） ＜at user＿id=\"all\"＞ ＠all " {
+		t.Fatalf("chat target still contains formatting or a mention: %q", actual)
+	}
+}
+
 func TestChatWebhookHTTPResponses(t *testing.T) {
 	for _, tc := range []struct {
 		format, body string

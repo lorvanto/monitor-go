@@ -122,12 +122,11 @@ func (s *Server) completeCheck(ctx context.Context, job int64, m Monitor, result
 			threshold = sslFailureThreshold
 			if result.State == "failed" {
 				// Old SSL warnings also accumulated failures. Only a preceding
-				// connection failure can belong to this confirmation sequence.
+				// failed check can belong to this confirmation sequence.
 				if previousState != "failed" {
 					failures = 0
 				}
 				failures++
-				result.CertificateExpiresAt = 0
 				if failures < threshold {
 					nextCheck = now() + sslFailureRetry.Milliseconds()
 				}
@@ -141,11 +140,12 @@ func (s *Server) completeCheck(ctx context.Context, job int64, m Monitor, result
 		}
 		if m.Type != "SSL" {
 			result.CertificateExpiresAt = 0
+			result.CertificateIssuer = ""
 		}
-		if _, e := tx.Exec("INSERT INTO check_results(monitor_id,at,state,latency,detail,certificate_expires_at) VALUES(?,?,?,?,?,?)", m.ID, result.At, result.State, result.Latency, result.Detail, result.CertificateExpiresAt); e != nil {
+		if _, e := tx.Exec("INSERT INTO check_results(monitor_id,at,state,latency,detail,certificate_expires_at,certificate_issuer) VALUES(?,?,?,?,?,?,?)", m.ID, result.At, result.State, result.Latency, result.Detail, result.CertificateExpiresAt, result.CertificateIssuer); e != nil {
 			return e
 		}
-		if _, e := tx.Exec("UPDATE monitors SET state=?,latency=?,detail=?,checked_at=?,failures=?,certificate_expires_at=?,next_check=CASE WHEN ? THEN ? ELSE next_check END WHERE id=?", result.State, result.Latency, result.Detail, result.At, failures, result.CertificateExpiresAt, m.Type == "SSL", nextCheck, m.ID); e != nil {
+		if _, e := tx.Exec("UPDATE monitors SET state=?,latency=?,detail=?,checked_at=?,failures=?,certificate_expires_at=?,certificate_issuer=?,next_check=CASE WHEN ? THEN ? ELSE next_check END WHERE id=?", result.State, result.Latency, result.Detail, result.At, failures, result.CertificateExpiresAt, result.CertificateIssuer, m.Type == "SSL", nextCheck, m.ID); e != nil {
 			return e
 		}
 		state := "succeeded"

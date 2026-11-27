@@ -400,6 +400,118 @@ it("keeps SMTP configuration typed and splits recipients before saving", async (
   );
   await act(async () => {});
 });
+
+it("configures the daily SSL report only for selected enabled channels", async () => {
+  fixtures["/notification-channels"] = [
+    {
+      id: "1",
+      name: "Operations mail",
+      kind: "smtp",
+      enabled: true,
+      config: { to: ["ops@example.com"] },
+    },
+    {
+      id: "2",
+      name: "Operations chat",
+      kind: "webhook",
+      enabled: true,
+      config: { url: "https://example.com/monitoring", format: "feishu" },
+    },
+    {
+      id: "3",
+      name: "Old channel",
+      kind: "webhook",
+      enabled: false,
+      config: { url: "https://example.com/old-hook" },
+    },
+  ];
+  render(<AlertsView />);
+  fireEvent.click(screen.getByRole("button", { name: t("通知渠道") }));
+  const panel = within(screen.getByRole("region", { name: t("SSL 证书日报") }));
+  const enable = await panel.findByRole<HTMLInputElement>("checkbox", {
+    name: t("启用 SSL 证书日报"),
+  });
+  const timezone = panel.getByRole<HTMLInputElement>("textbox", {
+    name: t("发送时区"),
+  });
+  const save = panel.getByRole<HTMLButtonElement>("button", {
+    name: t("保存设置"),
+  });
+  expect(enable.checked).toBe(false);
+  expect(timezone.value).toBe("Asia/Shanghai");
+  expect(panel.queryByRole("checkbox", { name: "Old channel" })).toBeNull();
+  fireEvent.click(enable);
+  expect(save.disabled).toBe(true);
+  const mail = await panel.findByRole<HTMLInputElement>("checkbox", {
+    name: "Operations mail",
+  });
+  fireEvent.click(mail);
+  fireEvent.change(timezone, { target: { value: "Asia/Tokyo" } });
+  const requestCount = requests.length;
+  for (const locale of locales) {
+    await act(() => setLocale(locale.code));
+    expect(enable.checked).toBe(true);
+    expect(mail.checked).toBe(true);
+    expect(timezone.value).toBe("Asia/Tokyo");
+    expect(
+      panel.getByRole("heading", { name: t("SSL 证书日报") }),
+    ).toBeTruthy();
+  }
+  expect(requests).toHaveLength(requestCount);
+  fixtures["/notification-ssl-report"] = {
+    enabled: true,
+    timezone: "Asia/Tokyo",
+    channelIds: ["1"],
+    version: 2,
+    nextRunAt: Date.now() + 3600000,
+  };
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(panel.getByText(t("下次发送（本地时间）"))).toBeTruthy(),
+  );
+  expect(requests.filter((r) => r.method === "PATCH")).toEqual([
+    {
+      path: "/notification-ssl-report",
+      method: "PATCH",
+      body: {
+        enabled: true,
+        timezone: "Asia/Tokyo",
+        channelIds: ["1"],
+        version: 1,
+      },
+    },
+  ]);
+});
+
+it("shows daily SSL report deliveries without exposing settings to alert readers", async () => {
+  const user = appStore.getState().user!;
+  appStore.setState({
+    user: { ...user, permissions: ["alert:read"] },
+  });
+  fixtures["/notification-deliveries"] = [
+    {
+      id: "7",
+      channelId: "1",
+      channel: "Operations mail",
+      event: "ssl_daily_report",
+      state: "sent",
+      attempts: 1,
+      createdAt: Date.now(),
+    },
+  ];
+  render(<AlertsView />);
+  expect(screen.queryByRole("button", { name: t("通知渠道") })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: t("投递记录") }));
+  expect(
+    await screen.findByText(
+      t("{p0} 投递 #{p1}", { p0: t("SSL 证书日报"), p1: "7" }),
+    ),
+  ).toBeTruthy();
+  expect(
+    requests.some((request) => request.path === "/notification-ssl-report"),
+  ).toBe(false);
+});
+
 it("sends current locale, CSRF and same-origin credentials with mutations", async () => {
   await setLocale("ko-KR");
   await api("/settings", "PATCH", { instanceName: "Team" });

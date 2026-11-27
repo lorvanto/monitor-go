@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -38,9 +39,27 @@ func truncateUTF8(value string, limit int) string {
 	return value[:end] + "…"
 }
 
+// Keep report values on one line and prevent mentions and formatting when
+// displayed by text and Markdown robots. Brackets remain intact for IPv6.
+func sslReportChatTarget(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '<', '>', '@', '&', '(', ')', '*', '_', '~', '|', '/', '\\', '`':
+			return r + ('Ａ' - 'A')
+		}
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, value)
+}
+
 // Fixed labels are English; user-authored alert text is preserved. Bound each
 // field so WeCom's 4096-byte limit still leaves room for time and delivery ID.
 func chatMessage(p notificationPayload) string {
+	if p.Event == sslDailyReportEvent {
+		return truncateUTF8(p.ChatSummary, 3800) + "\nDelivery: " + truncateUTF8(p.DeliveryID, 80)
+	}
 	event := map[string]string{"opened": "Alert", "resolved": "Recovery", "test": "Test"}[p.Event]
 	if event == "" {
 		event = p.Event
@@ -51,9 +70,11 @@ func chatMessage(p notificationPayload) string {
 func webhookRequest(ctx context.Context, c channelConfig, p notificationPayload, at time.Time) (*http.Request, error) {
 	target := c.URL
 	format := webhookFormat(c.Format)
-	var payload any = p
+	var payload any
 	switch format {
 	case "generic":
+		p.ChatSummary = ""
+		payload = p
 	case "dingtalk":
 		payload = map[string]any{"msgtype": "markdown", "markdown": map[string]string{"title": truncateUTF8(p.Title, 500), "text": chatMessage(p)}}
 		if c.Secret != "" {

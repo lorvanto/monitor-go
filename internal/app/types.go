@@ -98,6 +98,7 @@ type Monitor struct {
 	KeywordInvert        bool   `json:"keywordInvert"`
 	LatencyWarnMS        int    `json:"latencyWarnMs"`
 	CertificateExpiresAt int64  `json:"certificateExpiresAt"`
+	CertificateIssuer    string `json:"certificateIssuer,omitempty"`
 
 	ID        int64         `json:"id,string"`
 	Name      string        `json:"name"`
@@ -125,6 +126,7 @@ type Monitor struct {
 }
 type CheckResult struct {
 	CertificateExpiresAt int64   `json:"certificateExpiresAt"`
+	CertificateIssuer    string  `json:"certificateIssuer,omitempty"`
 	At                   int64   `json:"at"`
 	State                string  `json:"state"`
 	Latency              float64 `json:"latency"`

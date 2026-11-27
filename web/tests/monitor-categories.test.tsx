@@ -22,6 +22,7 @@ const original = appStore.getInitialState();
 let fixtures: Record<string, any>;
 let requests: { path: string; method: string; body: any }[];
 let periodError = 0;
+let batchCheckResponse: Promise<Response> | undefined;
 let warnings: ReturnType<typeof vi.spyOn>;
 function monitor(
   type: string,
@@ -78,6 +79,7 @@ beforeEach(async () => {
   fixtures = structuredClone(fixtureJSON);
   requests = [];
   periodError = 0;
+  batchCheckResponse = undefined;
   appStore.setState(
     {
       ...original,
@@ -103,6 +105,8 @@ beforeEach(async () => {
       const path = input.replace("/api/v1", "").split("?")[0];
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       requests.push({ path, method: init?.method || "GET", body });
+      if (path === "/monitors/checks" && batchCheckResponse)
+        return batchCheckResponse;
       if (path === "/monitors/interval" && periodError)
         return new Response(
           JSON.stringify({
@@ -162,6 +166,83 @@ it("scopes targets, counts, groups, filters and selections to the visible catego
   );
 });
 
+it("submits 39 selected SSL targets together and keeps filters usable while submitting", async () => {
+  const targets = Array.from({ length: 39 }, (_, i) =>
+    monitor("SSL", `ssl-${i}`, {
+      name: `Certificate ${i}`,
+      certificateExpiresAt: Date.now() + 86400000,
+    }),
+  );
+  seed([
+    ...targets,
+    monitor("SSL", "paused", { enabled: false, status: "paused" }),
+  ]);
+  let respond!: (response: Response) => void;
+  batchCheckResponse = new Promise((resolve) => {
+    respond = resolve;
+  });
+  render(<MonitorsView />);
+  const selectAll = () =>
+    screen.getByRole<HTMLInputElement>("checkbox", {
+      name: t("选择当前列表全部检测"),
+    });
+  fireEvent.click(selectAll());
+  const run = screen.getByRole<HTMLButtonElement>("button", {
+    name: t("立即检测"),
+  });
+  const runFiltered = screen.getByRole<HTMLButtonElement>("button", {
+    name: t("检测筛选结果"),
+  });
+  fireEvent.click(run);
+  expect(run.disabled).toBe(true);
+  expect(run.textContent).toBe(t("正在提交…"));
+  expect(run.getAttribute("aria-busy")).toBe("true");
+  expect(runFiltered.disabled).toBe(true);
+  fireEvent.click(run);
+  fireEvent.click(runFiltered);
+
+  const search = screen.getByRole("textbox", { name: t("搜索检测目标") });
+  fireEvent.change(search, { target: { value: "missing" } });
+  expect(screen.queryByText("Certificate 0")).toBeNull();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(selectAll().checked).toBe(true);
+  expect(requests.filter((request) => request.method === "POST")).toEqual([
+    {
+      path: "/monitors/checks",
+      method: "POST",
+      body: { ids: targets.map(({ id }) => id) },
+    },
+  ]);
+
+  await act(async () =>
+    respond(
+      new Response(
+        JSON.stringify({
+          data: {
+            submitted: 38,
+            error: { key: "检测已暂停", message: "检测已暂停" },
+          },
+        }),
+        { status: 202 },
+      ),
+    ),
+  );
+  expect(run.disabled).toBe(false);
+  expect(run.textContent).toBe(t("立即检测"));
+  expect(selectAll().checked).toBe(true);
+  render(
+    <>
+      {appStore.getState().toasts.map(({ id, message }) => (
+        <div key={id}>{message}</div>
+      ))}
+    </>,
+  );
+  expect(
+    screen.getByText(t("已提交 {p0} 项检测，结果将自动刷新", { p0: 38 })),
+  ).toBeTruthy();
+  expect(screen.getByText(t("检测已暂停"))).toBeTruthy();
+});
+
 it.each(monitorKinds)(
   "creates %s with its own fields and default interval",
   (type) => {
@@ -182,7 +263,7 @@ it.each(monitorKinds)(
             t("证书到期前几天提醒"),
           ) as HTMLInputElement
         ).value,
-      ).toBe("14");
+      ).toBe("5");
       expect(
         within(dialog).getByText(
           t(
@@ -230,7 +311,7 @@ it("preserves a custom cycle and unsaved fields through all language switches", 
   await waitFor(() =>
     expect(
       requests.find((r) => r.path === "/monitors" && r.method === "POST")?.body,
-    ).toMatchObject({ type: "SSL", interval: 43200, sslDays: 14 }),
+    ).toMatchObject({ type: "SSL", interval: 43200, sslDays: 5 }),
   );
   expect(category("SSL").getAttribute("aria-selected")).toBe("true");
 });
@@ -286,6 +367,60 @@ it("shows structured certificate expiry and unknown state without parsing diagno
   expect(
     screen.queryByText(t("信号条从左到右由旧到新，异常越严重柱越高")),
   ).toBeNull();
+});
+
+it("sorts certificates by earliest expiry and toggles direction while keeping unknown dates last", async () => {
+  const now = Date.now();
+  const targets = [
+    monitor("SSL", "unknown", { name: "Unknown" }),
+    monitor("SSL", "later", {
+      name: "Later",
+      certificateExpiresAt: now + 35 * 86400000,
+    }),
+    monitor("SSL", "soon", {
+      name: "Soon",
+      certificateExpiresAt: now + 5 * 86400000,
+    }),
+    monitor("SSL", "expired", {
+      name: "Expired",
+      certificateExpiresAt: now - 86400000,
+    }),
+  ];
+  seed(targets);
+  render(<MonitorsView />);
+  const order = () =>
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector(".target strong")?.textContent);
+  const header = () =>
+    screen.getByRole("columnheader", { name: t("剩余天数") });
+  const toggle = () =>
+    fireEvent.click(screen.getByRole("button", { name: t("剩余天数") }));
+  expect(header().getAttribute("aria-sort")).toBe("ascending");
+  expect(order()).toEqual(["Expired", "Soon", "Later", "Unknown"]);
+  expect(appStore.getState().data.monitors.map((m) => m.id)).toEqual(
+    targets.map((m) => m.id),
+  );
+  toggle();
+  expect(header().getAttribute("aria-sort")).toBe("descending");
+  expect(order()).toEqual(["Later", "Soon", "Expired", "Unknown"]);
+  await act(() => seed([...targets]));
+  fireEvent.change(screen.getByLabelText(t("搜索检测目标")), {
+    target: { value: "Soon" },
+  });
+  expect(order()).toEqual(["Soon"]);
+  fireEvent.change(screen.getByLabelText(t("搜索检测目标")), {
+    target: { value: "" },
+  });
+  for (const locale of locales) {
+    await act(() => setLocale(locale.code));
+    expect(header().getAttribute("aria-sort")).toBe("descending");
+    expect(order()).toEqual(["Later", "Soon", "Expired", "Unknown"]);
+  }
+  toggle();
+  expect(header().getAttribute("aria-sort")).toBe("ascending");
+  expect(order()).toEqual(["Expired", "Soon", "Later", "Unknown"]);
 });
 
 it("opens a cross-page target in its category and never changes an explicitly chosen tab during refresh", async () => {

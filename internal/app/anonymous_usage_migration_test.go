@@ -14,7 +14,7 @@ func TestAnonymousUsageMigrationPreservesConsentIdentityAndActivity(t *testing.T
 	enableUsage(t, c)
 	before := usageStateForTest(t, s)
 	day := time.Now().UTC().Format("2006-01-02")
-	if _, err := s.Store.DB.Exec(`ALTER TABLE usage_settings ADD COLUMN account_login TEXT NOT NULL DEFAULT '';
+	if _, err := s.Store.DB.Exec(removeSSLReportSchemaForTest+`ALTER TABLE usage_settings ADD COLUMN account_login TEXT NOT NULL DEFAULT '';
 		UPDATE usage_settings SET account_login='legacy-console-account';
 		DELETE FROM schema_migrations WHERE version>=11;
 		ALTER TABLE monitors DROP COLUMN certificate_expires_at;
@@ -58,7 +58,7 @@ func TestAnonymousUsageMigrationFailureRollsBackOnRealSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.DB.Exec(`ALTER TABLE usage_settings ADD COLUMN account_login TEXT NOT NULL DEFAULT '';
+	if _, err = store.DB.Exec(removeSSLReportSchemaForTest + `ALTER TABLE usage_settings ADD COLUMN account_login TEXT NOT NULL DEFAULT '';
 		UPDATE usage_settings SET account_login='legacy-account';
 		DELETE FROM schema_migrations WHERE version>=11;
 		ALTER TABLE monitors DROP COLUMN certificate_expires_at;

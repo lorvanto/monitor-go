@@ -547,25 +547,39 @@ export async function action(
 }
 export async function runCheck(ids: string[]) {
   const session = sessionVersion;
-  const unique = [...new Set(ids)].filter(
-    (id) => !appStore.getState().checking.includes(id),
-  );
-  if (!unique.length) return;
-  appStore.setState((state) => ({ checking: [...state.checking, ...unique] }));
+  const checking = new Set(appStore.getState().checking);
+  const pending = new Set(ids.filter((id) => !checking.has(id)));
+  if (!pending.size) return;
+  const targets = [...pending];
+  appStore.setState((state) => ({ checking: [...state.checking, ...targets] }));
   try {
-    const results = await Promise.allSettled(
-      unique.map((id) => api(`/monitors/${id}/checks`, "POST", {})),
-    );
+    const result =
+      targets.length === 1
+        ? await api(`/monitors/${targets[0]}/checks`, "POST", {}).then(() => ({
+            submitted: 1,
+            error: undefined,
+          }))
+        : await api<{
+            submitted: number;
+            error?: { key: string; message: string };
+          }>("/monitors/checks", "POST", { ids: targets });
     if (session !== sessionVersion) return;
-    const ok = results.filter((r) => r.status === "fulfilled").length;
-    const failed = results.find((r) => r.status === "rejected");
-    if (ok) notify(notice("已提交 {p0} 项检测，结果将自动刷新", { p0: ok }));
-    if (failed?.status === "rejected")
-      notify(errorMessage(failed.reason), true);
+    if (result.submitted)
+      notify(
+        notice("已提交 {p0} 项检测，结果将自动刷新", { p0: result.submitted }),
+      );
+    if (result.error)
+      notify(
+        errorMessage(new LocalizedError(responseMessage(result.error))),
+        true,
+      );
+  } catch (e) {
+    if (session === sessionVersion && !(e instanceof SessionChangedError))
+      notify(errorMessage(e), true);
   } finally {
     if (session === sessionVersion)
       appStore.setState((state) => ({
-        checking: state.checking.filter((id) => !unique.includes(id)),
+        checking: state.checking.filter((id) => !pending.has(id)),
       }));
   }
 }

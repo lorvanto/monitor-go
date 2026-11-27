@@ -1,8 +1,14 @@
 # Changelog
 
-User-visible changes belong here. Entries under **Unreleased** describe the current development tree; they are not published releases. Application version `0.4.0-dev` and schema version `12` currently identify the implementation baseline. A maintainer will create a dated release entry only when an actual tag and release are published.
+User-visible changes belong here. Entries under **Unreleased** describe the current development tree; they are not published releases. Application version `0.4.0-dev` and schema version `13` currently identify the implementation baseline. A maintainer will create a dated release entry only when an actual tag and release are published.
 
 ## Unreleased
+
+### Daily SSL certificate report
+
+- Opt in from the alert center and choose enabled notification channels. The server summarizes the latest SSL check results daily at 10:00 in the configured time zone, which defaults to Asia/Shanghai.
+- SMTP and generic Webhooks receive all target details. WeCom, Feishu and DingTalk receive the totals and an abbreviated list that prioritizes targets needing attention.
+- Schema 13 adds the report schedule and certificate issuer fields. The queue and schedule advance in one transaction, and a restart can catch up on the same local day.
 
 ### Agent installation with pending systemd startup jobs
 
@@ -13,7 +19,7 @@ User-visible changes belong here. Entries under **Unreleased** describe the curr
 ### Service-check tabs, intervals and certificate expiry
 
 - Keep a single service-check entry with HTTP, TCP, SSL, MySQL and Redis tabs. New checks default to 60s, 60s, 24h, 180s and 60s respectively; preserve existing intervals. Offer presets and seconds/minutes/hours/days within the existing 15–86400-second range, plus atomic permission-checked bulk interval updates.
-- Show structured SSL expiry time, days remaining and last/next check times. Certificate warnings open an incident on the first warning result, with a default 14-day lead. SSL connection failures are confirmed after the initial failure and two 60-second rechecks; ordinary checks retain their default three-consecutive-failure threshold.
+- Show structured SSL expiry time, days remaining and last/next check times. Certificate warnings open an incident on the first warning result, with a default 5-day lead. SSL connection failures are confirmed after the initial failure and two 60-second rechecks; ordinary checks retain their default three-consecutive-failure threshold.
 - Schema 12 adds `certificate_expires_at` to monitors and check results while preserving existing configuration, history and alerts. Back up the entire data directory before upgrading; rollback requires its complete pre-upgrade backup. This entry does not imply a release, deployment or completed validation.
 
 ### Anonymous installation statistics

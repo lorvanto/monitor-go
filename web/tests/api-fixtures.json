@@ -1185,6 +1185,13 @@
   },
   "/notification-channels": [],
   "/notification-deliveries": [],
+  "/notification-ssl-report": {
+    "enabled": false,
+    "timezone": "Asia/Shanghai",
+    "channelIds": [],
+    "version": 1,
+    "nextRunAt": 0
+  },
   "/alerts/summary": {
     "open": 0
   },

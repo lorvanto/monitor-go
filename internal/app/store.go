@@ -55,7 +55,10 @@ var migration11 string
 //go:embed migration12.sql
 var migration12 string
 
-const currentSchemaVersion = 12
+//go:embed migration13.sql
+var migration13 string
+
+const currentSchemaVersion = 13
 
 type Store struct {
 	checkWake        chan struct{}
@@ -133,7 +136,7 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, err
 	}
 	for version >= 1 && version < currentSchemaVersion {
-		migrations := []string{migration2, migration3, migration4, migration5, migration6, migration7, migration8, migration9, migration10, migration11, migration12}
+		migrations := []string{migration2, migration3, migration4, migration5, migration6, migration7, migration8, migration9, migration10, migration11, migration12, migration13}
 		tx, e := db.Begin()
 		if e != nil {
 			return nil, e

@@ -1,4 +1,5 @@
 import { checkDiagnostic } from "../lib/incidentText";
+import { certificateDate, checkDate, timeOnly } from "../lib/format";
 import { groupName, groupOption, matchesGroup } from "../lib/monitorGroups";
 import { notice, errorMessage, type DisplayMessage } from "../lib/messages";
 import Form from "../components/Form";
@@ -19,7 +20,7 @@ import Icon from "../components/Icon";
 import Modal from "../components/Modal";
 import SignalTrace from "../components/SignalTrace";
 import StatusBadge from "../components/StatusBadge";
-import { i18nStore, t, useI18n } from "../i18n";
+import { t, useI18n } from "../i18n";
 import { classNames } from "../lib/react";
 import {
   action,
@@ -59,6 +60,7 @@ export default function MonitorsView() {
     type: initialKind,
     group: "",
     tab: "all",
+    certificateSort: "asc" as "asc" | "desc",
     selected: [] as string[],
     creating: appStore.getState().createMonitorRequested,
     periodEditing: null as { ids: string[]; interval: number } | null,
@@ -83,7 +85,7 @@ export default function MonitorsView() {
       keywordInvert: false,
       latencyWarnMs: 0,
       threshold: 3,
-      sslDays: 14,
+      sslDays: 5,
       username: "",
       password: "",
       tls: false,
@@ -258,8 +260,8 @@ export default function MonitorsView() {
       count: getCategoryMonitors().filter((m) => m.status === "paused").length,
     },
   ];
-  const getFiltered = () =>
-    getCategoryMonitors().filter(
+  const getFiltered = () => {
+    const filtered = getCategoryMonitors().filter(
       (m) =>
         (!store.getState().query ||
           `${m.name} ${m.target}`
@@ -271,9 +273,19 @@ export default function MonitorsView() {
             ? ["failed", "warning", "unknown"].includes(m.status)
             : m.status === store.getState().tab)),
     );
-  const getAllSelected = () =>
-    getFiltered().length > 0 &&
-    getFiltered().every((m) => store.getState().selected.includes(m.id));
+    if (store.getState().type === "SSL") {
+      const direction = store.getState().certificateSort === "asc" ? 1 : -1;
+      filtered.sort((a, b) => {
+        const aKnown = a.certificateExpiresAt > 0;
+        const bKnown = b.certificateExpiresAt > 0;
+        if (aKnown !== bKnown) return aKnown ? -1 : 1;
+        return aKnown
+          ? direction * (a.certificateExpiresAt - b.certificateExpiresAt)
+          : 0;
+      });
+    }
+    return filtered;
+  };
   function selectAll(e: React.ChangeEvent<HTMLInputElement>) {
     store.setState({
       selected: (e.target as HTMLInputElement).checked
@@ -441,22 +453,6 @@ export default function MonitorsView() {
     item.certificateExpiresAt > 0
       ? dateTime(item.certificateExpiresAt)
       : t("尚无证书信息");
-  const certificateDate = (at: number) =>
-    at > 0
-      ? new Date(at).toLocaleDateString(i18nStore.getState().locale, {
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        })
-      : t("尚无证书信息");
-  const checkDate = (at: number) =>
-    new Date(at).toLocaleString(i18nStore.getState().locale, {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
   const certificateRemaining = (item: Monitor) => {
     if (!item.certificateExpiresAt) return "—";
     const days = Math.ceil((item.certificateExpiresAt - Date.now()) / 86400000);
@@ -491,31 +487,6 @@ export default function MonitorsView() {
       store.setState({ busy: false });
     }
   }
-  const timeOnly = (at: number) =>
-    at
-      ? new Date(at).toLocaleString(i18nStore.getState().locale, {
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          hour12: false,
-        })
-      : "—";
-  function runSelected() {
-    runCheck(
-      store
-        .getState()
-        .selected.filter((id) =>
-          appStore
-            .getState()
-            .data.monitors.some(
-              (m) =>
-                m.id === id && m.type === store.getState().type && m.enabled,
-            ),
-        ),
-    );
-  }
   useEffect(() => {
     const ids = getCategoryMonitors().map((m) => m.id);
     store.setState({
@@ -533,7 +504,21 @@ export default function MonitorsView() {
   const groups = getGroups();
   const tabs = getTabs();
   const filtered = getFiltered();
-  const allSelected = getAllSelected();
+  const selected = new Set(viewState.selected);
+  const checking = new Set(appState.checking);
+  const allSelected =
+    filtered.length > 0 && filtered.every((m) => selected.has(m.id));
+  const enabledCategoryIDs = new Set(
+    categoryMonitors.filter((m) => m.enabled).map((m) => m.id),
+  );
+  const selectedCheckIDs = viewState.selected.filter((id) =>
+    enabledCategoryIDs.has(id),
+  );
+  const filteredCheckIDs = filtered.filter((m) => m.enabled).map((m) => m.id);
+  const canCheckSelected = selectedCheckIDs.some((id) => !checking.has(id));
+  const canCheckFiltered = filteredCheckIDs.some((id) => !checking.has(id));
+  const selectedSubmitting = selectedCheckIDs.length > 0 && !canCheckSelected;
+  const filteredSubmitting = filteredCheckIDs.length > 0 && !canCheckFiltered;
   return (
     <>
       <header className="page-head">
@@ -700,14 +685,18 @@ export default function MonitorsView() {
           <span className="spacer"></span>
           {can("monitor:run") ? (
             <button
-              disabled={!filtered.some((m) => m.enabled)}
+              disabled={!canCheckFiltered}
+              aria-busy={filteredSubmitting}
               className="btn"
               onClick={() => {
-                runCheck(filtered.filter((m) => m.enabled).map((m) => m.id));
+                runCheck(filteredCheckIDs);
               }}
             >
-              <Icon name="RefreshCw"></Icon>
-              {t("检测筛选结果")}
+              <Icon
+                name="RefreshCw"
+                className={classNames({ spin: filteredSubmitting })}
+              />
+              {filteredSubmitting ? t("正在提交…") : t("检测筛选结果")}
             </button>
           ) : null}
         </div>
@@ -719,11 +708,13 @@ export default function MonitorsView() {
             {can("monitor:run") ? (
               <button
                 className="link"
+                disabled={!canCheckSelected}
+                aria-busy={selectedSubmitting}
                 onClick={() => {
-                  runSelected();
+                  runCheck(selectedCheckIDs);
                 }}
               >
-                {t("立即检测")}
+                {selectedSubmitting ? t("正在提交…") : t("立即检测")}
               </button>
             ) : null}
             {can("monitor:update") ? (
@@ -780,7 +771,41 @@ export default function MonitorsView() {
                   {isSSL ? (
                     <>
                       <th>{t("证书到期时间")}</th>
-                      <th>{t("剩余天数")}</th>
+                      <th
+                        aria-sort={
+                          viewState.certificateSort === "asc"
+                            ? "ascending"
+                            : "descending"
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="table-sort"
+                          title={
+                            viewState.certificateSort === "asc"
+                              ? t("按剩余天数降序排序")
+                              : t("按剩余天数升序排序")
+                          }
+                          onClick={() =>
+                            store.setState((current) => ({
+                              certificateSort:
+                                current.certificateSort === "asc"
+                                  ? "desc"
+                                  : "asc",
+                            }))
+                          }
+                        >
+                          {t("剩余天数")}
+                          <Icon
+                            name={
+                              viewState.certificateSort === "asc"
+                                ? "ArrowUp"
+                                : "ArrowDown"
+                            }
+                            size={14}
+                          />
+                        </button>
+                      </th>
                     </>
                   ) : (
                     <>
@@ -802,7 +827,7 @@ export default function MonitorsView() {
                     <tr
                       key={m.id}
                       className={classNames({
-                        selected: viewState.selected.includes(m.id),
+                        selected: selected.has(m.id),
                       })}
                     >
                       <td className="check-cell c-check">
@@ -810,7 +835,7 @@ export default function MonitorsView() {
                           type="checkbox"
                           value={m.id}
                           aria-label={t("选择{p0}", { p0: m.name })}
-                          checked={viewState.selected.includes(m.id)}
+                          checked={selected.has(m.id)}
                           onChange={(event) => {
                             store.setState({
                               selected: event.currentTarget.checked
@@ -915,9 +940,7 @@ export default function MonitorsView() {
                         <div className="row-actions tight">
                           {can("monitor:run") ? (
                             <button
-                              disabled={
-                                !m.enabled || appState.checking.includes(m.id)
-                              }
+                              disabled={!m.enabled || checking.has(m.id)}
                               aria-label={t("立即检测{p0}", { p0: m.name })}
                               title={t("立即检测")}
                               className="icon-btn"
@@ -929,7 +952,7 @@ export default function MonitorsView() {
                                 name="RefreshCw"
                                 size={15}
                                 className={classNames({
-                                  spin: appState.checking.includes(m.id),
+                                  spin: checking.has(m.id),
                                 })}
                               ></Icon>
                             </button>
@@ -1038,7 +1061,7 @@ export default function MonitorsView() {
         <Icon name="Info" size={14}></Icon>
         {isSSL
           ? t(
-              "证书到期时间来自成功握手；连接失败时显示未知，可在历史查看上次结果。",
+              "已验证的过期证书仍会显示到期时间。无法取得证书信息时显示未知，可在历史查看上次结果。",
             )
           : viewState.availabilityPeriod === "24h"
             ? t(
@@ -1566,9 +1589,7 @@ export default function MonitorsView() {
               </button>
               {can("monitor:run") ? (
                 <button
-                  disabled={
-                    !detail.enabled || appState.checking.includes(detail.id)
-                  }
+                  disabled={!detail.enabled || checking.has(detail.id)}
                   className="btn primary"
                   onClick={() => {
                     runCheck([detail.id]);
@@ -1577,7 +1598,7 @@ export default function MonitorsView() {
                   <Icon
                     name="RefreshCw"
                     className={classNames({
-                      spin: appState.checking.includes(detail.id),
+                      spin: checking.has(detail.id),
                     })}
                   ></Icon>
                   {t("立即检测")}

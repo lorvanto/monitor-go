@@ -6,6 +6,12 @@ import (
 	"testing"
 )
 
+const removeSSLReportSchemaForTest = `
+	DROP TABLE ssl_daily_report;
+	ALTER TABLE monitors DROP COLUMN certificate_issuer;
+	ALTER TABLE check_results DROP COLUMN certificate_issuer;
+	DELETE FROM schema_migrations WHERE version=13;`
+
 func certificateLegacyStore(t *testing.T, reject bool) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -17,7 +23,7 @@ func certificateLegacyStore(t *testing.T, reject bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.DB.Exec(`ALTER TABLE monitors DROP COLUMN certificate_expires_at;
+	_, err = s.DB.Exec(removeSSLReportSchemaForTest+`ALTER TABLE monitors DROP COLUMN certificate_expires_at;
 		ALTER TABLE check_results DROP COLUMN certificate_expires_at;
 		DELETE FROM schema_migrations WHERE version=12;
 		INSERT INTO monitors(id,name,type,target,group_name,interval_seconds,timeout_seconds,secret,state,checked_at,next_check,failures,version)
@@ -55,7 +61,7 @@ func TestCertificateMigrationPreservesSchedulesAndHistory(t *testing.T) {
 	if err = s.DB.QueryRow("SELECT count(*),certificate_expires_at FROM check_results WHERE detail='legacy certificate diagnostic'").Scan(&count, &expiry); err != nil || count != 1 || expiry != 0 {
 		t.Fatal("legacy history lost or date fabricated", count, expiry, err)
 	}
-	if err = s.DB.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&schema); err != nil || schema != 12 {
+	if err = s.DB.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&schema); err != nil || schema != currentSchemaVersion {
 		t.Fatal("schema version", schema, err)
 	}
 	for _, table := range []string{"monitors", "check_results"} {
@@ -70,6 +76,42 @@ func TestCertificateMigrationPreservesSchedulesAndHistory(t *testing.T) {
 	defer rows.Close()
 	if rows.Next() || rows.Err() != nil {
 		t.Fatal("foreign key violation after migration", rows.Err())
+	}
+}
+
+func TestCertificateIssuerMigrationPreservesKnownExpiry(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.DB.Exec(removeSSLReportSchemaForTest + `
+		INSERT INTO monitors(id,name,type,target,group_name,interval_seconds,timeout_seconds,certificate_expires_at)
+		VALUES(1,'Certificate','SSL','example.com:443','',86400,10,5000);
+		INSERT INTO check_results(monitor_id,at,state,latency,detail,certificate_expires_at)
+		VALUES(1,1000,'warning',12,'legacy certificate diagnostic',5000);`)
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, table := range []string{"monitors", "check_results"} {
+		var expiry int64
+		var issuer string
+		if err = s.DB.QueryRow("SELECT certificate_expires_at,certificate_issuer FROM "+table).Scan(&expiry, &issuer); err != nil || expiry != 5000 || issuer != "" {
+			t.Fatalf("%s lost existing expiry or supplied an issuer: %d %q %v", table, expiry, issuer, err)
+		}
+	}
+	var enabled bool
+	var zone, channelIDs string
+	var version, next int
+	if err = s.DB.QueryRow("SELECT enabled,timezone,channel_ids,version,next_run_at FROM ssl_daily_report WHERE id=1").
+		Scan(&enabled, &zone, &channelIDs, &version, &next); err != nil || enabled || zone != "Asia/Shanghai" || channelIDs != "[]" || version != 1 || next != 0 {
+		t.Fatalf("unexpected initial SSL report settings: %v %q %q %d %d %v", enabled, zone, channelIDs, version, next, err)
 	}
 }
 

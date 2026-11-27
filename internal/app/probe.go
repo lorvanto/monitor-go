@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -150,10 +151,15 @@ func probeWithTLSConfig(ctx context.Context, m Monitor, password string, sslConf
 		tc := tls.Client(c, config)
 		err = tc.HandshakeContext(ctx)
 		if err != nil {
+			if cert := verifyExpiredLeaf(err, config); cert != nil {
+				result.CertificateExpiresAt = cert.NotAfter.UnixMilli()
+				result.CertificateIssuer = certificateIssuer(cert)
+			}
 			break
 		}
 		cert := tc.ConnectionState().PeerCertificates[0]
 		result.CertificateExpiresAt = cert.NotAfter.UnixMilli()
+		result.CertificateIssuer = certificateIssuer(cert)
 		days := time.Until(cert.NotAfter).Hours() / 24
 		result.Detail = fmt.Sprintf("证书有效至 %s，剩余 %.1f 天", cert.NotAfter.UTC().Format(time.RFC3339), days)
 		if days <= float64(m.SSLDays) {
@@ -264,4 +270,41 @@ func probeWithTLSConfig(ctx context.Context, m Monitor, password string, sslConf
 		}
 	}
 	return result
+}
+
+// A failed TLS handshake stays failed. Recover signed expiry metadata only
+// when the leaf is expired and its chain and hostname verify before expiry.
+func verifyExpiredLeaf(err error, config *tls.Config) *x509.Certificate {
+	var verifyErr *tls.CertificateVerificationError
+	if !errors.As(err, &verifyErr) || len(verifyErr.UnverifiedCertificates) == 0 {
+		return nil
+	}
+	at := time.Now()
+	if config.Time != nil {
+		at = config.Time()
+	}
+	leaf := verifyErr.UnverifiedCertificates[0]
+	if !at.After(leaf.NotAfter) || leaf.NotAfter.UnixMilli() <= 0 {
+		return nil
+	}
+	opts := x509.VerifyOptions{
+		DNSName:       config.ServerName,
+		Roots:         config.RootCAs,
+		Intermediates: x509.NewCertPool(),
+		CurrentTime:   leaf.NotAfter.Add(-time.Millisecond),
+	}
+	for _, cert := range verifyErr.UnverifiedCertificates[1:] {
+		opts.Intermediates.AddCert(cert)
+	}
+	if _, err = leaf.Verify(opts); err != nil {
+		return nil
+	}
+	return leaf
+}
+
+func certificateIssuer(cert *x509.Certificate) string {
+	if issuer := strings.Join(strings.Fields(cert.Issuer.CommonName), " "); issuer != "" {
+		return issuer
+	}
+	return cert.Issuer.String()
 }

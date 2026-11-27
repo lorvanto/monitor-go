@@ -1,13 +1,51 @@
 import { i18nStore, t } from "../i18n";
 
+function dateFormatter(options: Intl.DateTimeFormatOptions) {
+  let formatter: Intl.DateTimeFormat;
+  let locale: string;
+  return (at: number) => {
+    const currentLocale = i18nStore.getState().locale;
+    if (locale !== currentLocale) {
+      formatter = new Intl.DateTimeFormat(currentLocale, options);
+      locale = currentLocale;
+    }
+    return formatter.format(at);
+  };
+}
+
+const formatDateTime = dateFormatter({
+  dateStyle: "medium",
+  timeStyle: "medium",
+  hour12: false,
+});
+const formatCertificateDate = dateFormatter({
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const checkDateOptions = {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+} satisfies Intl.DateTimeFormatOptions;
+export const checkDate = dateFormatter(checkDateOptions);
+const formatHistoryTime = dateFormatter({
+  ...checkDateOptions,
+  second: "2-digit",
+});
+
 export function dateTime(at: number | null | undefined) {
-  return at
-    ? new Intl.DateTimeFormat(i18nStore.getState().locale, {
-        dateStyle: "medium",
-        timeStyle: "medium",
-        hour12: false,
-      }).format(at)
-    : "—";
+  return at ? formatDateTime(at) : "—";
+}
+
+export function certificateDate(at: number) {
+  return at > 0 ? formatCertificateDate(at) : t("尚无证书信息");
+}
+
+export function timeOnly(at: number) {
+  return at ? formatHistoryTime(at) : "—";
 }
 
 export function relative(at: number) {

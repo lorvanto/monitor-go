@@ -7,6 +7,7 @@ import type { Tone } from "../lib/status";
 import { api, can, dateTime, notify, useApp } from "../stores/app";
 import Icon from "./Icon";
 import Modal from "./Modal";
+import SSLReportSettings from "./SSLReportSettings";
 import StatusBadge from "./StatusBadge";
 import StatusGlyph from "./StatusGlyph";
 interface Config {
@@ -481,13 +482,18 @@ export default function NotificationsPanel(inputProps: {
                             <span className="cell-main">
                               <strong>{d.channel}</strong>
                               <small>
-                                {t("{p0} {p1} 投递 #{p2}", {
-                                  p0: eventLabel(d.event),
-                                  p1: d.alertId
-                                    ? t("事件 #") + d.alertId
-                                    : t("渠道测试"),
-                                  p2: d.id,
-                                })}
+                                {d.event === "ssl_daily_report"
+                                  ? t("{p0} 投递 #{p1}", {
+                                      p0: t("SSL 证书日报"),
+                                      p1: d.id,
+                                    })
+                                  : t("{p0} {p1} 投递 #{p2}", {
+                                      p0: eventLabel(d.event),
+                                      p1: d.alertId
+                                        ? t("事件 #") + d.alertId
+                                        : t("渠道测试"),
+                                      p2: d.id,
+                                    })}
                               </small>
                             </span>
                           </td>
@@ -540,6 +546,9 @@ export default function NotificationsPanel(inputProps: {
           </>
         )}
       </section>
+      {props.mode === "channels" && can("notification:manage") ? (
+        <SSLReportSettings channels={viewState.channels} />
+      ) : null}
       {viewState.editing ? (
         <Modal
           title={viewState.draft.id ? t("编辑通知渠道") : t("添加通知渠道")}

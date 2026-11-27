@@ -21,34 +21,49 @@ import (
 
 func localSSLCertificate(t *testing.T) (string, *tls.Config, int64) {
 	t.Helper()
+	return localSSLCertificateExpiring(t, time.Now().Add(48*time.Hour).Truncate(time.Second), net.ParseIP("127.0.0.1"))
+}
+
+func localSSLCertificateExpiring(t *testing.T, expiry time.Time, ip net.IP) (string, *tls.Config, int64) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "local SSL test"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(48 * time.Hour).Truncate(time.Second),
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
-		IsCA:        true, BasicConstraintsValid: true,
-		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	root := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "local SSL issuer"},
+		NotBefore: expiry.Add(-96 * time.Hour), NotAfter: expiry.Add(96 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	rootDER, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := x509.ParseCertificate(der)
+	root, err = x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "local SSL leaf"},
+		NotBefore: expiry.Add(-72 * time.Hour), NotAfter: expiry, IPAddresses: []net.IP{ip},
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, root, &leafKey.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	up.Config.ErrorLog = log.New(io.Discard, "", 0)
-	up.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	up.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: leafKey}}}
 	up.StartTLS()
 	t.Cleanup(up.Close)
 	roots := x509.NewCertPool()
-	roots.AddCert(cert)
-	return up.Listener.Addr().String(), &tls.Config{RootCAs: roots}, cert.NotAfter.UnixMilli()
+	roots.AddCert(root)
+	return up.Listener.Addr().String(), &tls.Config{RootCAs: roots}, expiry.UnixMilli()
 }
 
 func manualMonitorJob(t *testing.T, s *Server, c *testClient, id string) (int64, Monitor) {
@@ -77,12 +92,46 @@ func TestSSLProbeCertificateExpiryAndTrust(t *testing.T) {
 		if days == 3 {
 			want = "warning"
 		}
-		if result.State != want || result.CertificateExpiresAt != expiry {
+		if result.State != want || result.CertificateExpiresAt != expiry || result.CertificateIssuer != "local SSL issuer" {
 			t.Fatalf("days=%d: %+v; want %s expiry=%d", days, result, want, expiry)
 		}
 	}
-	if result := probe(ctx, m, ""); result.State != "failed" || result.CertificateExpiresAt != 0 {
+	if result := probe(ctx, m, ""); result.State != "failed" || result.CertificateExpiresAt != 0 || result.CertificateIssuer != "" {
 		t.Fatalf("untrusted certificate was accepted: %+v", result)
+	}
+}
+
+func TestSSLExpiredCertificateRetainsVerifiedMetadata(t *testing.T) {
+	s, ts, c := fixture(t)
+	t.Logf("HTTP fixture listening on %s", ts.Listener.Addr())
+	expiry := time.Now().Add(-time.Hour).Truncate(time.Second)
+	target, config, expiryMS := localSSLCertificateExpiring(t, expiry, net.ParseIP("127.0.0.1"))
+	in := monitorPayload(target)
+	in.Type = "SSL"
+	id := decodeValue[map[string]string](t, c.call("POST", "/monitors", in, 201))["id"]
+	job, m := manualMonitorJob(t, s, c, id)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := probeWithTLSConfig(ctx, m, "", config)
+	if result.State != "failed" || result.CertificateExpiresAt != expiryMS || result.CertificateIssuer != "local SSL issuer" {
+		t.Fatalf("expired certificate lost its verified metadata: %+v", result)
+	}
+	if err := s.completeCheck(ctx, job, m, result); err != nil {
+		t.Fatal(err)
+	}
+	list := decodeValue[[]Monitor](t, c.call("GET", "/monitors", nil, 200))
+	history := decodeValue[[]CheckResult](t, c.call("GET", "/monitors/"+id+"/history", nil, 200))
+	if len(list) != 1 || list[0].State != "failed" || list[0].CertificateExpiresAt != expiryMS || list[0].CertificateIssuer != "local SSL issuer" ||
+		len(history) != 1 || history[0].State != "failed" || history[0].CertificateExpiresAt != expiryMS || history[0].CertificateIssuer != "local SSL issuer" {
+		t.Fatalf("expiry metadata missing from API: monitors=%+v history=%+v", list, history)
+	}
+	if result := probe(ctx, m, ""); result.State != "failed" || result.CertificateExpiresAt != 0 || result.CertificateIssuer != "" {
+		t.Fatalf("untrusted expired certificate was used: %+v", result)
+	}
+	wrongTarget, wrongConfig, _ := localSSLCertificateExpiring(t, expiry, net.ParseIP("127.0.0.2"))
+	m.Target = wrongTarget
+	if result := probeWithTLSConfig(ctx, m, "", wrongConfig); result.State != "failed" || result.CertificateExpiresAt != 0 || result.CertificateIssuer != "" {
+		t.Fatalf("expired certificate for another target was used: %+v", result)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -27,6 +28,7 @@ type notificationPayload struct {
 	Severity    string `json:"severity,omitempty"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
+	ChatSummary string `json:"chatSummary,omitempty"`
 }
 
 func queueAlertNotifications(tx *sql.Tx, id int64, event, description string) error {
@@ -101,6 +103,15 @@ func (s *Server) deliver(ctx context.Context, id int64) error {
 		}
 		if !enabled || deleted.Valid || version != taskVersion {
 			suppressed = "渠道停用、归档或配置已变更"
+		}
+		if event == sslDailyReportEvent && suppressed == "" {
+			var allowed bool
+			if e = tx.QueryRow(`SELECT `+sslDailyReportChannelAllowed+` FROM notification_deliveries AS d WHERE d.id=?`, id).Scan(&allowed); e != nil {
+				return e
+			}
+			if !allowed {
+				suppressed = "已取消待发送的 SSL 证书日报"
+			}
 		}
 		if alertID.Valid {
 			var state string
@@ -188,10 +199,23 @@ func sendWebhook(ctx context.Context, c channelConfig, p notificationPayload) (s
 	return webhookResponse(res, c.Format)
 }
 func notificationMessage(c channelConfig, p notificationPayload) []byte {
-	label := map[string]string{"opened": "故障告警", "resolved": "恢复通知", "test": "渠道测试"}[p.Event]
-	subject := mime.BEncoding.Encode("UTF-8", "[Monitor Go · "+label+"] "+p.Title)
-	body := fmt.Sprintf("%s\r\n\r\n资源：%s\r\n级别：%s\r\n内容：%s\r\n时间：%s\r\n事件：%s\r\n投递编号：%s\r\n", p.Title, p.Resource, p.Severity, p.Description, time.UnixMilli(p.At).UTC().Format(time.RFC3339), p.AlertID, p.DeliveryID)
-	headers := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <monitor-go-%s-%d@monitor.local>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n", c.From, strings.Join(c.To, ", "), subject, time.Now().UTC().Format(time.RFC1123Z), p.DeliveryID, p.At)
+	var subject, body, encoding string
+	if p.Event == sslDailyReportEvent {
+		subject = "[Monitor Go] " + p.Title
+		encoding = "quoted-printable"
+		// Fold long lines without losing certificate target or diagnostic text.
+		var encoded strings.Builder
+		writer := quotedprintable.NewWriter(&encoded)
+		fmt.Fprintf(writer, "%s\r\n\r\n%s\r\n\r\n投递编号：%s\r\n", p.Title, p.Description, p.DeliveryID)
+		writer.Close()
+		body = encoded.String()
+	} else {
+		label := map[string]string{"opened": "故障告警", "resolved": "恢复通知", "test": "渠道测试"}[p.Event]
+		subject = "[Monitor Go · " + label + "] " + p.Title
+		encoding = "8bit"
+		body = fmt.Sprintf("%s\r\n\r\n资源：%s\r\n级别：%s\r\n内容：%s\r\n时间：%s\r\n事件：%s\r\n投递编号：%s\r\n", p.Title, p.Resource, p.Severity, p.Description, time.UnixMilli(p.At).UTC().Format(time.RFC3339), p.AlertID, p.DeliveryID)
+	}
+	headers := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <monitor-go-%s-%d@monitor.local>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: %s\r\n\r\n", c.From, strings.Join(c.To, ", "), mime.BEncoding.Encode("UTF-8", subject), time.Now().UTC().Format(time.RFC1123Z), p.DeliveryID, p.At, encoding)
 	return []byte(headers + body)
 }
 func sendSMTP(ctx context.Context, c channelConfig, p notificationPayload, trust *tls.Config) (string, error) {

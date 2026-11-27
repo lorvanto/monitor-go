@@ -305,6 +305,7 @@ func (s *Server) Handler() http.Handler {
 	add("PATCH /api/v1/monitors/{id}", "monitor:update", false, s.updateMonitor)
 	add("PUT /api/v1/monitors/{id}", "monitor:update", false, s.editMonitor)
 	add("DELETE /api/v1/monitors/{id}", "monitor:update", false, s.deleteMonitor)
+	add("POST /api/v1/monitors/checks", "monitor:run", false, s.manualChecks)
 	add("POST /api/v1/monitors/{id}/checks", "monitor:run", false, s.manualCheck)
 	add("GET /api/v1/alerts/summary", "alert:read", false, s.alertSummary)
 	add("GET /api/v1/alerts", "alert:read", false, s.listAlerts)
@@ -324,6 +325,8 @@ func (s *Server) Handler() http.Handler {
 	add("PATCH /api/v1/notification-channels/{id}", "notification:manage", false, s.saveChannel)
 	add("DELETE /api/v1/notification-channels/{id}", "notification:manage", false, s.deleteChannel)
 	add("POST /api/v1/notification-channels/{id}/tests", "notification:manage", false, s.testChannel)
+	add("GET /api/v1/notification-ssl-report", "notification:manage", false, s.getSSLDailyReport)
+	add("PATCH /api/v1/notification-ssl-report", "notification:manage", false, s.saveSSLDailyReport)
 	add("GET /api/v1/notification-deliveries", "alert:access", false, s.listDeliveries)
 	add("POST /api/v1/notification-deliveries/{id}/retry", "notification:manage", false, s.retryDelivery)
 	add("GET /api/v1/overview", "", false, s.overview)
@@ -350,12 +353,13 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 func (s *Server) Start(ctx context.Context) {
-	s.work.Add(5)
+	s.work.Add(6)
 	go func() { defer s.work.Done(); s.usage.loop(ctx) }()
 	go func() { defer s.work.Done(); s.scheduler(ctx) }()
 	go func() { defer s.work.Done(); s.maintenanceLoop(ctx) }()
 	go func() { defer s.work.Done(); s.agentLoop(ctx) }()
 	go func() { defer s.work.Done(); s.notificationLoop(ctx) }()
+	go func() { defer s.work.Done(); s.sslDailyReportLoop(ctx) }()
 	if s.cfg.Collect {
 		s.work.Add(1)
 		go func() { defer s.work.Done(); s.collectLoop(ctx) }()

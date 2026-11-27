@@ -2,8 +2,10 @@ import type { LucideIcon, LucideProps } from "lucide-react";
 import {
   Activity,
   Archive,
+  ArrowDown,
   ArrowDownRight,
   ArrowRight,
+  ArrowUp,
   ArrowUpRight,
   Barcode,
   Bell,
@@ -84,8 +86,10 @@ import {
 const icons: Record<string, LucideIcon> = {
   Activity,
   Archive,
+  ArrowDown,
   ArrowDownRight,
   ArrowRight,
+  ArrowUp,
   ArrowUpRight,
   Barcode,
   Bell,

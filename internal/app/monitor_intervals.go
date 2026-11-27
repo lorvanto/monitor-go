@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 )
 
@@ -19,22 +18,14 @@ func (s *Server) updateMonitorIntervals(w http.ResponseWriter, r *http.Request, 
 	if err := decode(r, &in); err != nil {
 		return nil, err
 	}
-	if len(in.IDs) < 1 || len(in.IDs) > 500 {
-		return nil, bad("请选择 1–500 个检测目标")
+	ids, err := parseMonitorIDs(in.IDs)
+	if err != nil {
+		return nil, err
 	}
 	if in.Interval < 15 || in.Interval > 86400 {
 		return nil, bad("检测周期需要为 15–86400 秒")
 	}
-	ids := make([]int64, len(in.IDs))
-	seen := make(map[int64]bool, len(ids))
-	for i, raw := range in.IDs {
-		id, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || id < 1 || idText(id) != raw || seen[id] {
-			return nil, bad("检测目标编号无效或重复")
-		}
-		ids[i], seen[id] = id, true
-	}
-	err := s.Store.write(r.Context(), func(tx *sql.Tx) error {
+	err = s.Store.write(r.Context(), func(tx *sql.Tx) error {
 		at := now()
 		nextChecks := make([]int64, len(ids))
 		for i, id := range ids {

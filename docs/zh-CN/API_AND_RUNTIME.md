@@ -29,6 +29,7 @@
 | `PATCH /api/v1/monitors/{id}` | `{version,enabled}` 启停；不用于其他配置编辑 |
 | `DELETE /api/v1/monitors/{id}` | `{version}` 软归档，界面提供确认弹窗 |
 | `POST /api/v1/monitors/{id}/checks` | 返回 202 和 `jobId`；同一目标活动任务合并 |
+| `POST /api/v1/monitors/checks` | 需 `monitor:run`，接收 `{ids}` 中 1–500 个不同的目标 ID；返回 202 和 `submitted` 数量，部分未入队时附带首个 `error`；全部未入队时返回对应错误状态 |
 | `GET /api/v1/alerts` | 活动与最近历史最多 200 条，每条包含最多 100 条时间线 |
 | `POST /api/v1/alerts/{id}/acknowledgements` | `{version}` 认领，保留真实故障状态 |
 | `POST /api/v1/alerts/{id}/silences` | `{version,minutes}`，0 取消静默，最多 1440 分钟 |
@@ -42,6 +43,7 @@
 | `GET/POST /api/v1/notification-channels` | SMTP / Webhook 渠道，加密配置；需 `notification:manage` |
 | `PATCH/DELETE /api/v1/notification-channels/{id}` | 版本控制编辑 / 软归档；取消旧待发送任务 |
 | `POST /api/v1/notification-channels/{id}/tests` | `{version}` 真实测试通知进入持久队列，返回投递 ID |
+| `GET/PATCH /api/v1/notification-ssl-report` | 需 `notification:manage`。写入 `{enabled,timezone,channelIds,version}`，读取和保存响应另含 `nextRunAt`（UTC 毫秒，停用时为 0） |
 | `GET /api/v1/notification-deliveries?alertId=...` | 最近 200 条投递记录；需告警读取或通知管理权限 |
 | `POST /api/v1/notification-deliveries/{id}/retry` | 最终失败通知手动重试；需通知管理权限 |
 | `GET /api/v1/me/navigation` | 依角色过滤的导航树与实例名称 |
@@ -69,6 +71,8 @@
 本机每 15 秒采样，远程 Agent 约每 15 秒主动上报，90 秒未上报产生离线告警。Agent 不下发执行命令或检测任务。HTTP、TCP、Redis、SSL 和 MySQL 的执行均为真实协议调用；MySQL 使用 `SELECT 1`，Redis 使用 `PING`。登录密码使用 bcrypt，检测凭据使用 AES-GCM 加密，主密钥独立保存在数据目录。
 
 告警同时记录站内事件并按启用渠道发送 SMTP / Webhook。达到各检测目标的连续异常阈值后建立事件，一次正常检查恢复。主机磁盘阈值通过全局设置配置（默认 85%，0 关闭）。静默期在发送前跳过待投递消息，不补发。通知任务与事件变更在同一事务入库，最多 4 次尝试，重启可续投，接收端需按稳定投递 ID 去重。完整部署、安全与语义见 [完整中文指南](README.md)。菜单、文件、图片样式、设置与审计已实现；证书签发、通知路由、远程执行等仍为规划。
+
+SSL 证书日报由管理员启用并选择渠道，每天按配置的 IANA 时区在 10:00 汇总启用目标的最近检测结果。默认时区为 `Asia/Shanghai`。首次启用时选择下一次 10:00，服务短时中断后可以补发当天的日报。发送事件为 `ssl_daily_report`，按渠道和本地日期入队去重，并使用现有的投递、重试和记录流程。SMTP 和通用 Webhook 提供完整明细，群机器人消息保留全部统计并优先列出需关注的目标。
 
 ## 当前首次激活与持续上报接口
 

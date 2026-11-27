@@ -329,7 +329,9 @@ func (s *Server) retryDelivery(w http.ResponseWriter, r *http.Request, u *User) 
 		return nil, e
 	}
 	e = s.Store.write(r.Context(), func(tx *sql.Tx) error {
-		res, e := tx.Exec(`UPDATE notification_deliveries SET state='queued',attempts=0,next_attempt=?,finished_at=NULL,detail='',channel_version=(SELECT version FROM notification_channels WHERE id=channel_id) WHERE id=? AND state='failed' AND channel_id IN(SELECT id FROM notification_channels WHERE enabled=1 AND deleted_at IS NULL)`, now(), id)
+		res, e := tx.Exec(`UPDATE notification_deliveries AS d SET state='queued',attempts=0,next_attempt=?,finished_at=NULL,detail='',channel_version=(SELECT version FROM notification_channels WHERE id=d.channel_id)
+			WHERE id=? AND state='failed' AND channel_id IN(SELECT id FROM notification_channels WHERE enabled=1 AND deleted_at IS NULL)
+			AND CASE WHEN event=? THEN `+sslDailyReportChannelAllowed+` ELSE 1 END`, now(), id, sslDailyReportEvent)
 		if e != nil {
 			return e
 		}

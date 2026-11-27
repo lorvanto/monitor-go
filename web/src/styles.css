@@ -605,6 +605,16 @@
     color: var(--ink-3);
     font-size: 12px;
   }
+  .ssl-report-settings {
+    margin-top: 16px;
+  }
+  .ssl-report-settings .panel-head {
+    flex-wrap: wrap;
+  }
+  .ssl-report-settings .choice {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   .count {
     display: inline-grid;
     place-items: center;
@@ -1063,6 +1073,20 @@
     border-bottom: 1px solid var(--rule);
     color: var(--ink);
     vertical-align: middle;
+  }
+  .table-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .table-sort:hover {
+    color: var(--ink);
   }
   .table th:first-child,
   .table td:first-child {

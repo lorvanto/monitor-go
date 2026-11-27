@@ -12,11 +12,27 @@ import (
 	"unicode/utf8"
 )
 
-const monitorColumns = `id,name,type,target,group_name,interval_seconds,timeout_seconds,expected_status,failure_threshold,ssl_days,username,secret,tls,enabled,state,latency,detail,checked_at,next_check,version,keyword,keyword_invert,latency_warn_ms,certificate_expires_at`
+const monitorColumns = `id,name,type,target,group_name,interval_seconds,timeout_seconds,expected_status,failure_threshold,ssl_days,username,secret,tls,enabled,state,latency,detail,checked_at,next_check,version,keyword,keyword_invert,latency_warn_ms,certificate_expires_at,certificate_issuer`
+
+func parseMonitorIDs(rawIDs []string) ([]int64, error) {
+	if len(rawIDs) < 1 || len(rawIDs) > 500 {
+		return nil, bad("请选择 1–500 个检测目标")
+	}
+	ids := make([]int64, len(rawIDs))
+	seen := make(map[int64]bool, len(ids))
+	for i, raw := range rawIDs {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id < 1 || idText(id) != raw || seen[id] {
+			return nil, bad("检测目标编号无效或重复")
+		}
+		ids[i], seen[id] = id, true
+	}
+	return ids, nil
+}
 
 func scanMonitor(row interface{ Scan(...any) error }) (Monitor, error) {
 	m := Monitor{History: []CheckResult{}}
-	e := row.Scan(&m.ID, &m.Name, &m.Type, &m.Target, &m.Group, &m.Interval, &m.Timeout, &m.Expected, &m.Threshold, &m.SSLDays, &m.Username, &m.Secret, &m.TLS, &m.Enabled, &m.State, &m.Latency, &m.Detail, &m.Checked, &m.NextCheck, &m.Version, &m.Keyword, &m.KeywordInvert, &m.LatencyWarnMS, &m.CertificateExpiresAt)
+	e := row.Scan(&m.ID, &m.Name, &m.Type, &m.Target, &m.Group, &m.Interval, &m.Timeout, &m.Expected, &m.Threshold, &m.SSLDays, &m.Username, &m.Secret, &m.TLS, &m.Enabled, &m.State, &m.Latency, &m.Detail, &m.Checked, &m.NextCheck, &m.Version, &m.Keyword, &m.KeywordInvert, &m.LatencyWarnMS, &m.CertificateExpiresAt, &m.CertificateIssuer)
 	m.HasSecret = m.Secret != ""
 	if !m.Enabled {
 		m.State = "paused"
@@ -42,8 +58,8 @@ const recentCheckTotals = `WITH boundary AS (SELECT ? AS cutoff), samples AS (
 `
 const monitorUptimeQuery = recentCheckTotals + `SELECT m.id,sum(s.good),sum(s.total)
 FROM samples s JOIN monitors m ON m.id=s.monitor_id WHERE m.deleted_at IS NULL GROUP BY m.id`
-const monitorHistoryQuery = `SELECT monitor_id,at,state,latency,detail,certificate_expires_at FROM (
- SELECT r.monitor_id,r.at,r.state,r.latency,r.detail,r.certificate_expires_at,
+const monitorHistoryQuery = `SELECT monitor_id,at,state,latency,detail,certificate_expires_at,certificate_issuer FROM (
+ SELECT r.monitor_id,r.at,r.state,r.latency,r.detail,r.certificate_expires_at,r.certificate_issuer,
  ROW_NUMBER() OVER (PARTITION BY r.monitor_id ORDER BY r.at DESC,r.id DESC) AS rank
  FROM monitors m JOIN check_results r ON r.id IN (
   SELECT id FROM check_results WHERE monitor_id=m.id ORDER BY at DESC,id DESC LIMIT 32
@@ -109,7 +125,7 @@ func (s *Server) monitorsWithDetails(ctx context.Context, details bool) ([]Monit
 	for rows.Next() {
 		var id int64
 		var result CheckResult
-		if e = rows.Scan(&id, &result.At, &result.State, &result.Latency, &result.Detail, &result.CertificateExpiresAt); e != nil {
+		if e = rows.Scan(&id, &result.At, &result.State, &result.Latency, &result.Detail, &result.CertificateExpiresAt, &result.CertificateIssuer); e != nil {
 			rows.Close()
 			return nil, e
 		}
@@ -140,7 +156,7 @@ func (s *Server) monitorHistory(w http.ResponseWriter, r *http.Request, u *User)
 	} else if err != nil {
 		return nil, err
 	}
-	rows, err := s.Store.reader().QueryContext(r.Context(), "SELECT at,state,latency,detail,certificate_expires_at FROM check_results WHERE monitor_id=? ORDER BY at DESC,id DESC LIMIT 32", id)
+	rows, err := s.Store.reader().QueryContext(r.Context(), "SELECT at,state,latency,detail,certificate_expires_at,certificate_issuer FROM check_results WHERE monitor_id=? ORDER BY at DESC,id DESC LIMIT 32", id)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +164,7 @@ func (s *Server) monitorHistory(w http.ResponseWriter, r *http.Request, u *User)
 	out := []CheckResult{}
 	for rows.Next() {
 		var item CheckResult
-		if err = rows.Scan(&item.At, &item.State, &item.Latency, &item.Detail, &item.CertificateExpiresAt); err != nil {
+		if err = rows.Scan(&item.At, &item.State, &item.Latency, &item.Detail, &item.CertificateExpiresAt, &item.CertificateIssuer); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -309,44 +325,6 @@ func (s *Server) deleteMonitor(w http.ResponseWriter, r *http.Request, u *User) 
 		return auditRequest(tx, r, u.Name, "归档检测目标", idText(id))
 	})
 	return true, e
-}
-func (s *Server) manualCheck(w http.ResponseWriter, r *http.Request, u *User) (any, error) {
-	id, e := pathID(r)
-	if e != nil {
-		return nil, e
-	}
-	job, e := s.enqueue(r.Context(), id)
-	return map[string]string{"jobId": idText(job)}, e
-}
-func (s *Server) enqueue(ctx context.Context, id int64) (int64, error) {
-	var job int64
-	e := s.Store.write(ctx, func(tx *sql.Tx) error {
-		var enabled bool
-		if e := tx.QueryRow("SELECT enabled FROM monitors WHERE id=? AND deleted_at IS NULL", id).Scan(&enabled); e == sql.ErrNoRows {
-			return missing()
-		} else if e != nil {
-			return e
-		}
-		if !enabled {
-			return bad("检测已暂停")
-		}
-		var n int
-		if e := tx.QueryRow("SELECT count(*) FROM jobs WHERE state IN ('queued','running')").Scan(&n); e != nil {
-			return e
-		}
-		if n >= 256 {
-			return &apiError{429, "检测队列已满，请稍后重试"}
-		}
-		if _, e := tx.Exec("INSERT OR IGNORE INTO jobs(monitor_id,created_at) VALUES(?,?)", id, now()); e != nil {
-			return e
-		}
-		if e := tx.QueryRow("SELECT id FROM jobs WHERE monitor_id=? AND state IN ('queued','running')", id).Scan(&job); e != nil {
-			return e
-		}
-		_, e := tx.Exec("UPDATE monitors SET next_check=?+interval_seconds*1000 WHERE id=?", now(), id)
-		return e
-	})
-	return job, e
 }
 func rangeHours(r *http.Request) int64 {
 	switch r.URL.Query().Get("hours") {
